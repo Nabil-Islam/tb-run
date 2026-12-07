@@ -28,6 +28,7 @@ HEADER = [
     "run", "biosample", "bioproject", "technology", "tool", "drug",
     "prediction", "lineage", "mutations", "resistance_level",
     *QC_FIELDS, "tbprofiler_version", "db_name", "db_commit", "sample_id",
+    "instrument_platform", "platform_source",
 ]
 
 
@@ -57,6 +58,23 @@ def calls_from_dr_variants(data):
     return {d: ("R", ";".join(sorted(m)), "") for d, m in drug_variants.items()}
 
 
+def sample_platform(sample, report_dir):
+    """(platform, source): ENA's, else the downloaded run info's, else unknown."""
+    ena = platforms_by_sample.get(sample, "").split(";")
+    plats = {x for x in ena if x}
+    if plats and all(ena):
+        return ";".join(sorted(plats)), "ena"
+    run_info = report_dir / "run_info.tsv"
+    if run_info.is_file() and run_info.stat().st_size:
+        with open(run_info, newline="") as fh:
+            rows = csv.DictReader(fh, delimiter="\t")
+            plats |= {(r.get("instrument_platform") or "").strip() for r in rows} - {"", "nan"}
+    if not plats:
+        return "unknown", "none"
+    return ";".join(sorted(plats)), "ena+run_info" if any(ena) else "run_info"
+
+
+platforms_by_sample = getattr(snakemake.params, "platforms", None) or {}
 runs_by_sample = snakemake.params.runs
 biosample_by_sample = getattr(snakemake.params, "biosamples", None) or {}
 tech = snakemake.params.tech
@@ -79,10 +97,13 @@ with open(snakemake.output.report, "w", newline="") as fout:
         qc = data.get("qc", {}) or {}
         pipeline = data.get("pipeline", {}) or {}
         db = pipeline.get("db_version", data.get("db_version", {})) or {}
+        platform, platform_source = sample_platform(sample, p.parent)
         common = dict(
             run=runs_by_sample.get(sample, ""),
             biosample=biosample_by_sample.get(sample) or sample,
             sample_id=sample,
+            instrument_platform=platform,
+            platform_source=platform_source,
             bioproject="",
             technology=tech,
             tool="tbprofiler",
