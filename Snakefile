@@ -248,11 +248,23 @@ rule profile_sample_v3:
         cd "$tmpdir"
         shopt -s nullglob
 
+        # ENA over HTTPS, not FTP: FTP is blocked on the compute nodes (wget exit 4),
+        # which sent every run to the SRA fallback. --protocol needs fastq-dl >= 3.1.
+        ena_opts=()
+        fqdl_help=$(fastq-dl --help 2>&1 || true)
+        if [[ "$fqdl_help" == *--protocol* ]]; then
+            ena_opts=(--protocol https)
+        else
+            echo "fastq-dl has no --protocol option; ENA will use FTP" >&2
+        fi
+
         r1s=(); r2s=(); ses=()
         for run in {params.runs}; do
             d="dl/$run"; mkdir -p "$d"
             for provider in ena sra; do
-                fastq-dl -a "$run" --provider $provider --only-provider -o "$d" --verbose >&2 || true
+                opts=()
+                [ "$provider" = ena ] && opts=("${{ena_opts[@]}}")
+                fastq-dl -a "$run" --provider $provider --only-provider "${{opts[@]}}" -o "$d" --verbose >&2 || true
                 for f in "$d"/*.fastq.gz; do
                     gzip -t "$f" 2>/dev/null || {{ echo "removing corrupt $f" >&2; rm -f "$f"; }}
                 done
@@ -268,12 +280,17 @@ rule profile_sample_v3:
                 [ -s run_info.tsv ] || head -n 1 "$d/fastq-run-info.tsv" > run_info.tsv
                 tail -n +2 "$d/fastq-run-info.tsv" >> run_info.tsv
                 platform=$(python3 -c "import csv,sys; r=list(csv.DictReader(open(sys.argv[1]),delimiter='\\t')); print(r[0].get('instrument_platform',''))" "$d/fastq-run-info.tsv")
+                # SRA run info often has an empty platform, so only reject a run whose
+                # platform is set and is not {params.tech}
                 case "${{platform^^}}" in
-                    *ILLUMINA*) expected=illumina ;;
-                    *OXFORD*|*NANOPORE*) expected=nanopore ;;
-                    *) expected=unknown ;;
+                    ""|NAN|NONE|NA|UNSPECIFIED|UNKNOWN) found="" ;;
+                    *ILLUMINA*) found=illumina ;;
+                    *OXFORD*|*NANOPORE*) found=nanopore ;;
+                    *) found="$platform" ;;
                 esac
-                if [ "$expected" != "{params.tech}" ]; then
+                if [ -z "$found" ]; then
+                    echo "platform not given for $run; assuming {params.tech}" >&2
+                elif [ "$found" != "{params.tech}" ]; then
                     echo "platform '$platform' for $run does not match {params.tech}" >&2
                     exit 1
                 fi
