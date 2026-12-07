@@ -70,6 +70,32 @@ if Path(V3["samplesheet"]).exists():
 else:
     print(f"WARNING: {V3['samplesheet']} not found; WHO v3 rerun targets skipped", file=sys.stderr)
 
+# Platform per run from ENA (written by workflow/scripts/filter_wgs_runs.py). The run
+# info fastq-dl saves can't be trusted for this: when ENA fails and SRA is used, its
+# instrument_platform is empty. Runs ENA marks as another platform are dropped here;
+# runs ENA has no record of are kept and checked against the downloaded run info.
+V3_PLATFORM = {}
+_meta = Path(V3.get("run_metadata", "config/samplesheets/v3_rerun.run_metadata.tsv"))
+if V3_RUNS and _meta.exists():
+    _m = pd.read_csv(_meta, sep="\t", dtype=str, usecols=["run_accession", "instrument_platform"])
+    V3_PLATFORM = dict(zip(_m.run_accession, _m.instrument_platform.fillna("")))
+    _tech = V3["tech"].upper()
+    _other = {"ILLUMINA": "ILLUMINA", "NANOPORE": "OXFORD_NANOPORE"}.get(_tech, _tech)
+    _n_runs = _n_samples = 0
+    for _s in list(V3_RUNS):
+        _ok = [r for r in V3_RUNS[_s] if V3_PLATFORM.get(r, "") in ("", _other)]
+        _n_runs += len(V3_RUNS[_s]) - len(_ok)
+        if _ok:
+            V3_RUNS[_s] = _ok
+        else:
+            del V3_RUNS[_s]
+            _n_samples += 1
+    if _n_runs:
+        print(f"WHO v3: skipping {_n_runs} runs that ENA lists as not {_tech} "
+              f"({_n_samples} samples left with no runs)", file=sys.stderr)
+elif V3_RUNS:
+    print(f"WARNING: {_meta} not found; platform checked from downloaded run info only", file=sys.stderr)
+
 # =====================================
 target_files = set()
 if V3_RUNS:
@@ -248,11 +274,23 @@ rule profile_sample_v3:
         cd "$tmpdir"
         shopt -s nullglob
 
+        # ENA over HTTPS, not FTP: FTP is blocked on the compute nodes (wget exit 4),
+        # which sent every run to the SRA fallback. --protocol needs fastq-dl >= 3.1.
+        ena_opts=()
+        fqdl_help=$(fastq-dl --help 2>&1 || true)
+        if [[ "$fqdl_help" == *--protocol* ]]; then
+            ena_opts=(--protocol https)
+        else
+            echo "fastq-dl has no --protocol option; ENA will use FTP" >&2
+        fi
+
         r1s=(); r2s=(); ses=()
         for run in {params.runs}; do
             d="dl/$run"; mkdir -p "$d"
             for provider in ena sra; do
-                fastq-dl -a "$run" --provider $provider --only-provider -o "$d" --verbose >&2 || true
+                opts=()
+                [ "$provider" = ena ] && opts=("${{ena_opts[@]}}")
+                fastq-dl -a "$run" --provider $provider --only-provider "${{opts[@]}}" -o "$d" --verbose >&2 || true
                 for f in "$d"/*.fastq.gz; do
                     gzip -t "$f" 2>/dev/null || {{ echo "removing corrupt $f" >&2; rm -f "$f"; }}
                 done
@@ -268,12 +306,18 @@ rule profile_sample_v3:
                 [ -s run_info.tsv ] || head -n 1 "$d/fastq-run-info.tsv" > run_info.tsv
                 tail -n +2 "$d/fastq-run-info.tsv" >> run_info.tsv
                 platform=$(python3 -c "import csv,sys; r=list(csv.DictReader(open(sys.argv[1]),delimiter='\\t')); print(r[0].get('instrument_platform',''))" "$d/fastq-run-info.tsv")
+                # Runs ENA lists as another platform were dropped when the samplesheet was
+                # read. For runs ENA has no record of, use the downloaded run info; SRA's is
+                # often empty, so only reject a platform that is set and is not {params.tech}.
                 case "${{platform^^}}" in
-                    *ILLUMINA*) expected=illumina ;;
-                    *OXFORD*|*NANOPORE*) expected=nanopore ;;
-                    *) expected=unknown ;;
+                    ""|NAN|NONE|NA|UNSPECIFIED|UNKNOWN) found="" ;;
+                    *ILLUMINA*) found=illumina ;;
+                    *OXFORD*|*NANOPORE*) found=nanopore ;;
+                    *) found="$platform" ;;
                 esac
-                if [ "$expected" != "{params.tech}" ]; then
+                if [ -z "$found" ]; then
+                    echo "platform not given for $run; assuming {params.tech}" >&2
+                elif [ "$found" != "{params.tech}" ]; then
                     echo "platform '$platform' for $run does not match {params.tech}" >&2
                     exit 1
                 fi
@@ -340,6 +384,7 @@ rule combine_v3_reports:
     params:
         runs={s: ";".join(r) for s, r in V3_RUNS.items()},
         biosamples=V3_BIOSAMPLE,
+        platforms={s: ";".join(V3_PLATFORM.get(r, "") for r in rs) for s, rs in V3_RUNS.items()},
         tech=V3["tech"],
     resources:
         mem_mb=4 * GB,
