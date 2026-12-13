@@ -12,3 +12,9 @@ tmp/
 *.sif
 *.tar.gz
 tmp/
+.DS_Store
+.ncbi/
+# QC / triage outputs from workflow/scripts/qc
+*_flagged.tsv
+triage*.tsv
+low_depth*.txt
