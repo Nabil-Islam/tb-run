@@ -96,6 +96,16 @@ if V3_RUNS and _meta.exists():
 elif V3_RUNS:
     print(f"WARNING: {_meta} not found; platform checked from downloaded run info only", file=sys.stderr)
 
+# Samples whose reads are no longer on SRA or ENA: every download try failed
+# (one sample per line). Left out so combine_v3_reports can build the summary.
+_no_reads = Path(V3.get("no_reads", "failed_no_reads.txt"))
+if V3_RUNS and _no_reads.exists():
+    _drop = {l.strip() for l in _no_reads.read_text().splitlines() if l.strip()}
+    _n = len(_drop & V3_RUNS.keys())
+    for _s in _drop:
+        V3_RUNS.pop(_s, None)
+    print(f"WHO v3: skipping {_n} samples with no reads on SRA or ENA ({_no_reads})", file=sys.stderr)
+
 # =====================================
 target_files = set()
 if V3_RUNS:

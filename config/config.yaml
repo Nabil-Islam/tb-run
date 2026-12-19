@@ -16,6 +16,7 @@ v3_rerun:
   tech: "illumina"             # tb-profiler --platform
   db: "who_v3"                 # tb-profiler --db
   tag: "who_v3"                # results go under results/amr_predictions/tbprofiler_<tag>/
+  no_reads: "failed_no_reads.txt"  # samples with no reads on SRA or ENA; skipped if listed
 h2h_samplesheet: "config/h2h.samplesheet.csv"
 h2h_phenotypes: "config/h2h.phenotypes.csv"
 tbdb_url: "https://github.com/jodyphelan/tbdb/archive/feb5e89141a01ff03bbe0439284cc2490b1fe425.zip"
