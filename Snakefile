@@ -114,6 +114,10 @@ if config.get("run_v6", False):   # original TB-Profiler 6.6.6 runs
     for tech in TECHS:
         target_files.add(RESULTS / f"amr_predictions/tbprofiler/{tech}/summary.csv")
 
+# Run these inside the main job instead of submitting them to Slurm: the combine
+# job's script carries every sample's paths and run details, which sbatch refuses.
+localrules: all, combine_v3_reports
+
 # =====================================
 rule all:
     input:
